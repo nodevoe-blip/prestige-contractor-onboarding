@@ -116,7 +116,12 @@ const S = {
 (function seedFromToken(){
   const qp = new URLSearchParams(location.search);
   const token = qp.get('token');
-  if(!token) return;
+  // Someone who opened the plain address (no personal link) or an old
+  // link used to find out only after typing their SSN and bank details
+  // and pressing Submit. Now the form isn't shown at all until the link
+  // looks usable -- see renderLinkProblem(). (Still only a convenience
+  // check; the Worker does the real verification.)
+  if(!token){ S.linkProblem='missing'; return; }
   S.token = token;
   try{
     const payloadB64 = token.split('.')[1];
@@ -125,11 +130,26 @@ const S = {
       if(json[key]) S.data[key] = json[key];
     });
     if(json.applicationId) S.applicationId = json.applicationId;
+    if(typeof json.exp==='number' && json.exp*1000 < Date.now()) S.linkProblem='expired';
   }catch(e){
-    // Malformed/undecodable token -- leave the form blank rather than
-    // fail the page. The Worker will reject the submission either way.
+    S.linkProblem='invalid';
   }
 })();
+
+function renderLinkProblem(){
+  const title = S.linkProblem==='expired' ? 'This onboarding link has expired' : 'This page needs your personal onboarding link';
+  const desc = S.linkProblem==='expired'
+    ? 'Onboarding links are good for 7 days. Ask Prestige to send you a new one, then open that link to fill out the form.'
+    : S.linkProblem==='invalid'
+      ? 'This link looks incomplete — it may have been cut off when it was copied. Open it again from the original message, or ask Prestige to send it again.'
+      : "Prestige sends each new contractor a personal link to this form. Open the link from your message (it's longer than just contractors.prestigeweddings.com), or ask Prestige to send it to you.";
+  return `<div class="submit-success">
+    <div class="icon icon-error">!</div>
+    <div class="card-title" style="margin-bottom:8px">${title}</div>
+    <p style="font-size:13px;color:var(--gray-600);line-height:1.6;margin-bottom:8px">${desc}</p>
+    <p style="font-size:13px;color:var(--gray-600);line-height:1.6">Questions? Email <a href="mailto:noah@prestigeweddings.com">noah@prestigeweddings.com</a>.</p>
+  </div>`;
+}
 
 const STEPS = ['Account','ID & Tax','Banking'];
 
@@ -267,6 +287,11 @@ function renderNav(){
   </div>`;}
 
 function render(){
+  if(S.linkProblem){
+    document.getElementById('progressWrap').innerHTML='';
+    document.getElementById('formCard').innerHTML=`<div class="card">${renderLinkProblem()}</div>`;
+    return;
+  }
   renderProgress();
   const body=S.step===0?renderStep0():S.step===1?renderStep1():S.step===2?renderStep2():renderSuccess();
   document.getElementById('formCard').innerHTML=`<div class="card">${body}${renderNav()}</div>`;
