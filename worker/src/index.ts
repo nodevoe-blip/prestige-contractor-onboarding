@@ -136,6 +136,104 @@ function validatePayload(payload: OnboardingPayload): string | null {
   return null;
 }
 
+// ---- DJEP import file ----
+// Every submission also carries a CSV shaped for DJ Event Planner's
+// Setup > Import Data > Employees screen, so a new hire can go into DJEP
+// without retyping. It deliberately holds ONLY what DJEP needs to schedule
+// and contact someone: never the SSN, bank name, routing or account number.
+// Keep it that way -- this file gets downloaded and uploaded by hand, so it
+// should carry nothing that would hurt if it sat in a Downloads folder.
+
+// Onboarding service labels -> the Employment Category names DJEP uses.
+const DJEP_CATEGORY: Record<string, string> = {
+  "DJ / MC": "DJ/MC",
+  Photography: "Photography",
+  Videography: "Video",
+  "Photo Booth Attendant": "Photo Booth",
+  "Day-of Coordination": "Coordination",
+  "Lighting & Effects": "Lighting/Effects",
+};
+
+// DJEP is not UTF-8 (its pages are windows-1252), so accented letters would
+// arrive garbled. Fold them to plain ASCII ("Quinceañeras" -> "Quinceaneras").
+function toAscii(s: string): string {
+  return String(s ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[^\x20-\x7e]/g, "")
+    .trim();
+}
+
+function csvCell(value: string): string {
+  // Neutralize spreadsheet formulas (a cell starting with = + - @ runs as a
+  // formula if the file is ever opened in Excel), then quote every cell.
+  let v = toAscii(value);
+  if (/^[=+\-@]/.test(v)) v = "'" + v;
+  return `"${v.replace(/"/g, '""')}"`;
+}
+
+// Today's date in Michigan, as DJEP wants it (MM/DD/YYYY).
+function todayEastern(): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Detroit",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("month")}/${get("day")}/${get("year")}`;
+}
+
+export function buildDjepCsv(payload: OnboardingPayload): string {
+  const { personal, address, identification, experience, services } = payload;
+  const categories = services.map((s) => DJEP_CATEGORY[s] ?? s);
+  const notes = [
+    `Onboarding form ${todayEastern()}.`,
+    categories.length > 1 ? `Services: ${categories.join(", ")}.` : "",
+    experience.eventsServiced ? `Events serviced (est.): ${experience.eventsServiced}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  // Header names match DJEP's import field list exactly, so the column
+  // matching step on upload is just confirming each one.
+  const columns: [string, string][] = [
+    ["First Name", personal.firstName],
+    ["Last Name", personal.lastName],
+    ["Email", personal.email],
+    ["Cell Phone", personal.phone],
+    ["Telephone", personal.altPhone ?? ""],
+    ["Address", address.street],
+    ["City", address.city],
+    ["State", address.state],
+    ["Zipcode", address.zip],
+    ["Country", "United States"],
+    ["Birthday", identification.dob],
+    ["Start Date", todayEastern()],
+    ["Year Began", experience.yearBegan ?? ""],
+    ["Show Types", (experience.eventTypes ?? []).join(", ")],
+    ["Type Of Employment", "Independent Contractor"],
+    ["Employment Category", categories[0] ?? ""],
+    ["Notes", notes],
+  ];
+  const header = columns.map(([name]) => csvCell(name)).join(",");
+  const row = columns.map(([, value]) => csvCell(value)).join(",");
+  return `${header}\r\n${row}\r\n`;
+}
+
+function base64Ascii(s: string): string {
+  // The CSV is ASCII-only (toAscii above), so btoa is safe here.
+  return btoa(s);
+}
+
+function csvFileName(payload: OnboardingPayload): string {
+  const safe = (s: string) => toAscii(s).replace(/[^A-Za-z0-9 -]/g, "").trim();
+  return `DJEP import - ${safe(payload.personal.firstName)} ${safe(payload.personal.lastName)}.csv`;
+}
+
 function buildEmailHtml(payload: OnboardingPayload, applicationId: string | null): string {
   const row = (label: string, value: string) =>
     `<tr><td style="padding:8px 12px;font-size:13px;color:#666;width:170px;vertical-align:top;border-bottom:1px solid #eee">${escapeHtml(label)}</td>` +
@@ -176,6 +274,10 @@ function buildEmailHtml(payload: OnboardingPayload, applicationId: string | null
       ${row("Routing number", banking.routing)}
       ${row("Account number", banking.account)}
     </table>
+    <div style="padding:14px 24px;font-size:12px;color:#555;border-top:1px solid #eee">
+      <strong>Add to DJEP:</strong> the attached CSV goes into DJEP at Setup &gt; Import Data &gt; Employees.
+      It holds contact, address, birthday and experience details only -- no SSN or bank information.
+    </div>
     <div style="padding:14px 24px;background:#faf8f5;font-size:11px;color:#999;border-top:1px solid #eee">
       Prestige Weddings &amp; Events &nbsp;·&nbsp; Contractor Onboarding
     </div>
@@ -236,6 +338,14 @@ export default {
             body: { contentType: "HTML", content: buildEmailHtml(payload, tokenPayload.applicationId) },
             toRecipients: [{ emailAddress: { address: env.NOTIFY_EMAIL } }],
             replyTo: [{ emailAddress: { address: payload.personal.email } }],
+            attachments: [
+              {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                name: csvFileName(payload),
+                contentType: "text/csv",
+                contentBytes: base64Ascii(buildDjepCsv(payload)),
+              },
+            ],
           },
           saveToSentItems: true,
         }),

@@ -14,6 +14,12 @@ It's now gated by a signed, expiring token:
 
 **What this does NOT fix**: the submission's only destination is still an email. There's no database record, no retention policy, no access control beyond whoever can read that inbox. That's an accepted, separate gap for a later pass -- today's fix stops forgery, not where the data ultimately lives.
 
+## DJEP import file
+
+Every onboarding email also carries an attachment, `DJEP import - <First> <Last>.csv`, shaped for DJ Event Planner's **Setup > Import Data > Employees** screen. Its column headers match DJEP's import field names (First Name, Last Name, Email, Cell Phone, Telephone, Address, City, State, Zipcode, Country, Birthday, Start Date, Year Began, Show Types, Type Of Employment, Employment Category, Notes), so the column-matching step on upload is just confirming each one.
+
+It deliberately holds **no SSN, bank name, routing or account number** -- only what DJEP needs to schedule and contact someone. Text is folded to plain ASCII because DJEP isn't UTF-8, and cells that start with `= + - @` are prefixed with `'` so they can't run as spreadsheet formulas. Built by `buildDjepCsv()` in `worker/src/index.ts`; ships with the next `npx wrangler deploy`.
+
 ## Deploying the Worker
 
 ```bash
